@@ -13,7 +13,7 @@ class SupabaseInventoryService
         $url = rtrim((string) config('supabase.url'), '/');
         $key = (string) config('supabase.publishable_key');
         if ($url === '' || $key === '' || $token === '') throw new InventoryException('Inventory service is not configured for the authenticated session.', 503);
-        return Http::acceptJson()->withHeaders(['apikey'=>$key,'Authorization'=>'Bearer '.$token])->timeout((int)config('supabase.auth_user_timeout',10));
+        return Http::acceptJson()->withHeaders(['apikey'=>$key,'Authorization'=>'Bearer '.$token])->timeout((int)config('supabase.auth_user_timeout',10))->connectTimeout((int)config('supabase.connect_timeout',3));
     }
 
     private function request(string $token,string $method,string $path,array $query=[],?array $body=null,string $prefer='return=representation'): array

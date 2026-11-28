@@ -29,7 +29,8 @@ class AuthenticateSupabaseUser
             $authResponse = Http::acceptJson()
                 ->withHeaders(['apikey' => $publishableKey])
                 ->withToken($token)
-                ->timeout((int) config('supabase.auth_user_timeout', 10))
+                ->timeout((int) config('supabase.verification_timeout', 8))
+                ->connectTimeout((int) config('supabase.connect_timeout', 3))
                 ->get($supabaseUrl.'/auth/v1/user');
         } catch (ConnectionException) {
             return ApiResponse::error('Authentication service is temporarily unavailable.', 503, 'authentication_unavailable');

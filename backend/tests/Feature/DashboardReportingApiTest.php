@@ -306,4 +306,30 @@ final class DashboardReportingApiTest extends TestCase
             && str_contains((string) ($this->parseQuery($request)['or'] ?? ''), 'expires_at.gt.')
         );
     }
+
+    public function test_dashboard_widget_reads_are_batched_without_discarded_exact_counts(): void
+    {
+        $this->fakeSupabase();
+        app(DashboardReportingService::class)->dashboard(self::TOKEN, self::ADMIN_ID, true, true);
+
+        $widgets = collect(Http::recorded())
+            ->map(fn (array $recorded) => $recorded[0])
+            ->filter(fn (ClientRequest $request) =>
+                str_contains($request->url(), '/rest/v1/inventory_items')
+                || str_contains($request->url(), '/rest/v1/reservations')
+                || str_contains($request->url(), '/rest/v1/announcements')
+            );
+
+        $this->assertCount(6, $widgets);
+        $this->assertCount(3, $widgets->filter(fn (ClientRequest $request) => str_contains($request->url(), '/inventory_items')));
+
+        foreach ($widgets as $request) {
+            $prefer = implode(',', (array) $request->header('Prefer'));
+            if (str_contains($request->url(), '/inventory_items')) {
+                $this->assertStringContainsString('count=exact', $prefer);
+            } else {
+                $this->assertStringNotContainsString('count=exact', $prefer);
+            }
+        }
+    }
 }

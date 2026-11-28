@@ -103,12 +103,14 @@ function ReservationList({
   description,
   items,
   emptyMessage,
+  loading = false,
   upcoming = false,
 }: {
   title: string;
   description: string;
   items: ReservationSummary[];
   emptyMessage: string;
+  loading?: boolean;
   upcoming?: boolean;
 }) {
   return (
@@ -120,7 +122,9 @@ function ReservationList({
         </div>
         <span className="rounded-lg bg-muted px-2.5 py-1 text-xs font-semibold tabular-nums text-muted-foreground">{items.length}</span>
       </div>
-      {items.length > 0 ? (
+      {loading ? (
+        <p className="mt-5 rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">Loading reservations…</p>
+      ) : items.length > 0 ? (
         <ul className="mt-5 divide-y divide-border">
           {items.map((item) => (
             <li key={item.id} className="flex gap-3 py-4 first:pt-0 last:pb-0">
@@ -154,7 +158,7 @@ function ReservationList({
 }
 
 export default function DashboardPage() {
-  const { identity, user, profile, roles, can } = useAuth();
+  const { identity, user, profile, roles, can, hasRole, accessStatus } = useAuth();
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -176,10 +180,13 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
+    // Restricted data is only requested after Laravel has verified access.
+    if (accessStatus !== "ready") return;
     void loadDashboard();
-  }, [loadDashboard]);
+  }, [accessStatus, loadDashboard]);
 
   const name = profile?.full_name?.trim() || identity?.email?.split("@")[0] || user?.email?.split("@")[0] || "there";
+  const dashboardLabel = hasRole("admin") ? "Admin dashboard" : hasRole("staff_sa") ? "Staff dashboard" : "Workspace overview";
   const visibleModules = useMemo(
     () => moduleLinks.filter((item) => !item.permissions || item.permissions.some((permission) => can(permission))),
     [can],
@@ -200,7 +207,7 @@ export default function DashboardPage() {
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-2 rounded-full border border-border bg-background/80 px-3 py-1.5 text-xs font-medium text-muted-foreground">
               <span className="h-1.5 w-1.5 rounded-full bg-success" />
-              Workspace overview
+              {dashboardLabel}
             </div>
             <h1 className="mt-5 text-2xl font-semibold tracking-tight sm:text-3xl">Welcome back, {name}.</h1>
             <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">Here’s what’s happening across your laboratory and facility workspace.</p>
@@ -219,7 +226,6 @@ export default function DashboardPage() {
       <section aria-labelledby="overview-heading">
         <div className="mb-4 flex items-end justify-between gap-3">
           <div><h2 id="overview-heading" className="text-base font-semibold tracking-tight">Inventory analytics</h2><p className="mt-1 text-sm text-muted-foreground">Active inventory totals by item type.</p></div>
-          {loading && <span className="text-xs text-muted-foreground">Loading metrics…</span>}
         </div>
         {error && <div role="alert" className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4 sm:flex-row sm:items-center sm:justify-between"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={() => void loadDashboard(true)} className="text-left text-sm font-semibold text-destructive underline underline-offset-4">Try again</button></div>}
         {loading ? (
@@ -242,8 +248,8 @@ export default function DashboardPage() {
       <section aria-labelledby="calendar-heading" className="space-y-4">
         <div><h2 id="calendar-heading" className="text-base font-semibold tracking-tight">Reservation calendar</h2><p className="mt-1 text-sm text-muted-foreground">Current and upcoming facility reservations.</p></div>
         <div className="grid gap-4 xl:grid-cols-2">
-        <ReservationList title="Happening now" description="Reservations currently in progress" items={dashboard?.current_reservations ?? []} emptyMessage="There are no current reservations." />
-        <ReservationList title="Coming up" description="Your next scheduled reservations" items={dashboard?.upcoming_reservations ?? []} emptyMessage="There are no upcoming reservations." upcoming />
+        <ReservationList title="Happening now" description="Reservations currently in progress" items={dashboard?.current_reservations ?? []} emptyMessage="There are no current reservations." loading={loading} />
+        <ReservationList title="Coming up" description="Your next scheduled reservations" items={dashboard?.upcoming_reservations ?? []} emptyMessage="There are no upcoming reservations." loading={loading} upcoming />
         </div>
       </section>
 
@@ -252,7 +258,9 @@ export default function DashboardPage() {
           <div><h2 id="announcements-heading" className="text-base font-semibold tracking-tight">Announcements</h2><p className="mt-1 text-sm text-muted-foreground">Current published updates.</p></div>
           <Link to="/announcements" className="shrink-0 text-sm font-semibold hover:underline">View all</Link>
         </div>
-        {dashboard?.announcements?.length ? (
+        {loading ? (
+          <p className="mt-4 rounded-xl border border-dashed border-border px-4 py-7 text-center text-sm text-muted-foreground">Loading announcements…</p>
+        ) : dashboard?.announcements?.length ? (
           <ul className="mt-4 grid gap-3 md:grid-cols-2">
             {dashboard.announcements.map((item) => (
               <li key={item.id} className="rounded-xl bg-muted/50 p-4">

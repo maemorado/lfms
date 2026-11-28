@@ -18,7 +18,8 @@ class SupabaseMaintenanceIncidentService
 
         return Http::acceptJson()
             ->withHeaders(['apikey' => $key, 'Authorization' => 'Bearer '.$token])
-            ->timeout((int) config('supabase.auth_user_timeout', 10));
+            ->timeout((int) config('supabase.auth_user_timeout', 10))
+            ->connectTimeout((int) config('supabase.connect_timeout', 3));
     }
 
     private function request(string $token, string $method, string $path, array $query = [], ?array $body = null, string $prefer = 'return=representation'): array

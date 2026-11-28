@@ -97,4 +97,30 @@ class AuthenticateSupabaseUserTest extends TestCase
             ->assertStatus(503)
             ->assertJsonPath('success', false);
     }
+
+    public function test_access_route_allows_browser_preflight_with_authorization_header(): void
+    {
+        Http::fake();
+
+        $this->withHeaders([
+            'Origin' => 'http://localhost:5173',
+            'Access-Control-Request-Method' => 'GET',
+            'Access-Control-Request-Headers' => 'authorization,content-type',
+        ])->options('/api/v1/auth/access')
+            ->assertStatus(204)
+            ->assertHeader('Access-Control-Allow-Origin', 'http://localhost:5173');
+    }
+
+    public function test_verification_route_returns_json_503_when_auth_connection_fails(): void
+    {
+        Http::fake([
+            'https://example.supabase.co/auth/v1/user' => Http::failedConnection('Connection refused'),
+        ]);
+
+        $this->withToken('valid-test-token')
+            ->getJson('/api/v1/auth/access')
+            ->assertStatus(503)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('code', 'authentication_unavailable');
+    }
 }

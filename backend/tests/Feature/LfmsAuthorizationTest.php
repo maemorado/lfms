@@ -108,6 +108,22 @@ class LfmsAuthorizationTest extends TestCase
             ->assertJsonPath('data.permissions.0', 'accounts.view');
     }
 
+    public function test_access_route_rejects_an_expired_token_before_resolving_roles(): void
+    {
+        Http::fake([
+            'https://example.supabase.co/auth/v1/user' => Http::response([
+                'message' => 'JWT expired',
+            ], 401),
+        ]);
+
+        $this->withToken('expired-token')
+            ->getJson('/api/v1/auth/access')
+            ->assertUnauthorized()
+            ->assertJsonPath('code', 'unauthenticated');
+
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/rest/v1/'));
+    }
+
     public function test_authorization_upstream_failure_fails_closed_with_503(): void
     {
         Http::fake([
@@ -121,6 +137,34 @@ class LfmsAuthorizationTest extends TestCase
         $this->withToken('verified-token')
             ->getJson('/api/auth/access')
             ->assertStatus(503);
+    }
+
+    public function test_authorization_upstream_connection_failure_fails_closed_with_json_503(): void
+    {
+        Http::fake([
+            'https://example.supabase.co/auth/v1/user' => Http::response([
+                'id' => '9d7f0c4e-38f8-4f30-8d5a-27d46e5db1e1',
+                'email' => 'admin@example.test',
+            ], 200),
+            'https://example.supabase.co/rest/v1/profiles*' => Http::failedConnection('Connection refused'),
+        ]);
+
+        $this->withToken('verified-token')
+            ->getJson('/api/v1/auth/access')
+            ->assertStatus(503)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('code', 'authorization_unavailable');
+    }
+
+    public function test_login_verification_timeouts_stay_below_the_php_request_limit(): void
+    {
+        $responseTimeout = (int) config('supabase.verification_timeout');
+        $connectTimeout = (int) config('supabase.connect_timeout');
+
+        // Guzzle's request timeout covers the whole transfer, including connect,
+        // and the three verification stages are sequential.
+        $this->assertLessThan(30, 3 * $responseTimeout);
+        $this->assertLessThanOrEqual($responseTimeout, $connectTimeout);
     }
 
     public function test_authorization_service_rejects_invalid_identity_uuid(): void
