@@ -1,9 +1,22 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
+import type { AuthError, Session } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
 
 type RetryableRequestConfig = InternalAxiosRequestConfig & {
   _authRetry?: boolean;
 };
+type RefreshResult = { data: { session: Session | null }; error: AuthError | null };
+let refreshInFlight: Promise<RefreshResult> | null = null;
+
+function refreshSessionOnce(): Promise<RefreshResult> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  if (!refreshInFlight) {
+    refreshInFlight = supabase.auth.refreshSession().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
 
 // In local development, Vite (5173) and Laravel (8000) run on separate
 // origins. Default to Laravel's API instead of allowing auth requests to fall
@@ -73,7 +86,7 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    const { data, error: refreshError } = await supabase.auth.refreshSession();
+    const { data, error: refreshError } = await refreshSessionOnce();
 
     if (refreshError) {
       if (refreshError.status === 400) await clearLocalSession();

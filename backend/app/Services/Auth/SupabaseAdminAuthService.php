@@ -19,7 +19,8 @@ final class SupabaseAdminAuthService
 
         return Http::acceptJson()
             ->withHeaders(['apikey' => $secret, 'Authorization' => 'Bearer '.$secret])
-            ->timeout((int) config('supabase.auth_user_timeout', 10));
+            ->timeout((int) config('supabase.auth_user_timeout', 10))
+            ->connectTimeout((int) config('supabase.connect_timeout', 3));
     }
 
     /** Send Supabase's invitation email and return the newly-created Auth user ID. */

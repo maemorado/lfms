@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Services\Notifications\SupabaseNotificationAnnouncementService;
+use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Support\Facades\Http;
 use Mockery;
 use Tests\TestCase;
@@ -101,5 +102,34 @@ final class NotificationAnnouncementApiTest extends TestCase
         $this->app->instance(SupabaseNotificationAnnouncementService::class,$service);
         $this->withToken('staff-token')->postJson('/api/v1/notifications/read-all')
             ->assertOk()->assertJsonPath('data.updated',4);
+    }
+
+    public function test_overdue_dispatch_uses_one_bulk_insert_instead_of_one_post_per_record(): void
+    {
+        Http::fake(function (ClientRequest $request) {
+            if (str_contains($request->url(), '/rest/v1/borrow_requests')) {
+                return Http::response([
+                    ['id'=>'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','borrower_id'=>self::STAFF,'expected_return_at'=>'2026-01-01T00:00:00Z'],
+                    ['id'=>'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','borrower_id'=>self::STAFF,'expected_return_at'=>'2026-01-02T00:00:00Z'],
+                    ['id'=>'cccccccc-cccc-4ccc-8ccc-cccccccccccc','borrower_id'=>self::STAFF,'expected_return_at'=>'2026-01-03T00:00:00Z'],
+                ], 200, ['Content-Range'=>'0-2/3']);
+            }
+            if (str_contains($request->url(), '/rest/v1/notifications')) {
+                return Http::response($request->data(), 201);
+            }
+            return Http::response([], 200);
+        });
+
+        $created=app(SupabaseNotificationAnnouncementService::class)->dispatchOverdueBorrowing('admin-token');
+        $this->assertSame(3,$created);
+
+        $posts=collect(Http::recorded())
+            ->map(fn (array $recorded) => $recorded[0])
+            ->filter(fn (ClientRequest $request) => $request->method()==='POST' && str_contains($request->url(), '/rest/v1/notifications'));
+
+        $this->assertCount(1,$posts);
+        $payload=$posts->first()->data();
+        $this->assertCount(3,$payload);
+        $this->assertSame('borrowing:overdue:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:2026-01-01T00:00:00Z',$payload[0]['event_key']);
     }
 }

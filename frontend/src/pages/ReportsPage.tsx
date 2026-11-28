@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 
 type Row = Record<string, unknown>;
 type Result = { data?: { data?: Row[]; pagination?: { current_page: number; last_page: number; total: number } } };
@@ -8,11 +9,13 @@ const reports = ["reservations", "facility-utilization", "inventory", "inventory
 const display = (v: unknown) => v == null ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v);
 export default function ReportsPage() {
  const { can } = useAuth();
+ const hasAccess = can("reports.view");
  const [report,setReport]=useState("reservations"),[from,setFrom]=useState(""),[to,setTo]=useState(""),[status,setStatus]=useState(""),[search,setSearch]=useState("");
+ const debouncedSearch = useDebouncedValue(search);
  const [rows,setRows]=useState<Row[]>([]),[page,setPage]=useState(1),[last,setLast]=useState(1),[total,setTotal]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState("");
- useEffect(()=>{let active=true;setLoading(true);setError("");api.get<Result>("/v1/reports",{params:{report,from:from||undefined,to:to||undefined,status:status||undefined,search:search||undefined,page,per_page:20}}).then(r=>{if(!active)return;setRows(r.data.data?.data??[]);setLast(r.data.data?.pagination?.last_page??1);setTotal(r.data.data?.pagination?.total??0);}).catch(()=>{if(active){setRows([]);setError("Unable to load this report.");}}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[report,from,to,status,search,page]);
+ useEffect(()=>{if(!hasAccess)return;let active=true;setLoading(true);setError("");api.get<Result>("/v1/reports",{params:{report,from:from||undefined,to:to||undefined,status:status||undefined,search:debouncedSearch||undefined,page,per_page:20}}).then(r=>{if(!active)return;setRows(r.data.data?.data??[]);setLast(r.data.data?.pagination?.last_page??1);setTotal(r.data.data?.pagination?.total??0);}).catch(()=>{if(active){setRows([]);setError("Unable to load this report.");}}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[hasAccess,report,from,to,status,debouncedSearch,page]);
  const exportCsv=()=>{if(!rows.length)return;const keys=[...new Set(rows.flatMap(r=>Object.keys(r)))].filter(k=>!["metadata","old_values","new_values"].includes(k));const q=(v:unknown)=>'"'+display(v).replaceAll('"','""')+'"';const csv=[keys.map(q).join(","),...rows.map(r=>keys.map(k=>q(r[k])).join(","))].join("\r\n");const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download=report+"-page-"+page+".csv";a.click();URL.revokeObjectURL(url);};
- if(!can("reports.view"))return <main className="p-8 text-sm">Administrative report access is required.</main>;
+ if(!hasAccess)return <main className="p-8 text-sm">Administrative report access is required.</main>;
  const keys=[...new Set(rows.flatMap(r=>Object.keys(r)))].filter(k=>!["metadata","old_values","new_values"].includes(k)).slice(0,8);
  return <main className="min-h-full bg-transparent px-5 py-8 sm:px-8"><div className="mx-auto max-w-7xl"><h1 className="text-2xl font-semibold text-foreground">Reports & Analytics</h1><p className="mt-1 text-sm text-muted-foreground">Search and export paginated operational records.</p>
  <section className="mt-6 grid gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2 lg:grid-cols-5"><select value={report} onChange={e=>{setReport(e.target.value);setPage(1);}} className="rounded-lg border p-2 text-sm">{reports.map(x=><option key={x} value={x}>{x.replaceAll("-"," ")}</option>)}</select><input aria-label="From" type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1);}} className="rounded-lg border p-2 text-sm"/><input aria-label="To" type="date" value={to} onChange={e=>{setTo(e.target.value);setPage(1);}} className="rounded-lg border p-2 text-sm"/><input aria-label="Status" placeholder="Status" value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}} className="rounded-lg border p-2 text-sm"/><input aria-label="Search" placeholder="Search" value={search} onChange={e=>{setSearch(e.target.value);setPage(1);}} className="rounded-lg border p-2 text-sm"/></section>

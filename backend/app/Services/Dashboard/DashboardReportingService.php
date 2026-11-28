@@ -2,6 +2,7 @@
 
 namespace App\Services\Dashboard;
 
+use Illuminate\Http\Client\Pool;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -19,18 +20,38 @@ final class DashboardReportingService
         'incidents' => ['table' => 'incident_reports', 'date' => 'created_at', 'status' => true, 'search' => 'description'],
     ];
 
-    private function client(string $token)
+    private function assertConfigured(string $token): void
     {
         $url = rtrim((string) config('supabase.url'), '/');
         $key = (string) config('supabase.publishable_key');
         if ($url === '' || $key === '' || $token === '') {
             throw new HttpException(503, 'Dashboard and reporting services are unavailable for this session.');
         }
+    }
+
+    private function client(string $token)
+    {
+        $this->assertConfigured($token);
 
         return Http::acceptJson()->withHeaders([
-            'apikey' => $key,
+            'apikey' => (string) config('supabase.publishable_key'),
             'Authorization' => 'Bearer '.$token,
-        ])->timeout((int) config('supabase.auth_user_timeout', 10));
+        ])->timeout((int) config('supabase.auth_user_timeout', 10))
+            ->connectTimeout((int) config('supabase.connect_timeout', 3));
+    }
+
+    /** Issue one named request inside an Http::pool() batch. */
+    private function poolRequest(Pool $pool, string $token, string $key, string $table, array $query, string $prefer)
+    {
+        $this->assertConfigured($token);
+
+        return $pool->as($key)->acceptJson()->withHeaders([
+            'apikey' => (string) config('supabase.publishable_key'),
+            'Authorization' => 'Bearer '.$token,
+            'Prefer' => $prefer,
+        ])->timeout((int) config('supabase.auth_user_timeout', 10))
+            ->connectTimeout((int) config('supabase.connect_timeout', 3))
+            ->get(rtrim((string) config('supabase.url'), '/').'/rest/v1/'.$table, $query);
     }
 
     /**
@@ -43,6 +64,16 @@ final class DashboardReportingService
     {
         $response = $this->client($token)->withHeaders(['Prefer' => $prefer])
             ->get(rtrim((string) config('supabase.url'), '/').'/rest/v1/'.$table, $query);
+
+        return $this->parseResponse($response);
+    }
+
+    /** Normalize both direct and pooled responses, including failed connections. */
+    private function parseResponse($response): array
+    {
+        if ($response instanceof \Throwable) {
+            throw new HttpException(502, 'The dashboard data could not be retrieved.');
+        }
 
         if (!$response->successful()) {
             $status = $response->status();
@@ -78,12 +109,6 @@ final class DashboardReportingService
         throw new HttpException(502, 'The dashboard data service returned incomplete pagination metadata.');
     }
 
-    private function count(string $token, string $table, array $filters = []): int
-    {
-        $result = $this->get($token, $table, ['select' => 'id', 'limit' => '1'] + $filters);
-        return $this->totalFromContentRange($result['range']);
-    }
-
     private function page(string $token, string $table, array $query, int $page, int $perPage): array
     {
         $query['limit'] = (string) $perPage;
@@ -104,52 +129,72 @@ final class DashboardReportingService
 
     public function dashboard(string $token, string $userId, bool $admin, bool $canViewInventory): array
     {
+        $this->assertConfigured($token);
         $now = now()->toIso8601String();
 
         // The dashboard is intentionally limited to inventory analytics,
         // reservation calendar entries, and currently published announcements.
         // All requests continue to use the caller JWT so Supabase RLS remains active.
-        $metrics = [];
+        $queries = [];
         if ($canViewInventory) {
             $activeItems = ['status' => 'eq.active'];
-            $metrics['inventory'] = [
-                'total' => $this->count($token, 'inventory_items', $activeItems),
-                'equipment' => $this->count($token, 'inventory_items', $activeItems + ['item_type' => 'eq.equipment']),
-                'consumables' => $this->count($token, 'inventory_items', $activeItems + ['item_type' => 'eq.consumable']),
-            ];
+            $queries['inventory_total'] = ['inventory_items', ['select' => 'id', 'limit' => '1'] + $activeItems, 'count=exact'];
+            $queries['inventory_equipment'] = ['inventory_items', ['select' => 'id', 'limit' => '1'] + $activeItems + ['item_type' => 'eq.equipment'], 'count=exact'];
+            $queries['inventory_consumables'] = ['inventory_items', ['select' => 'id', 'limit' => '1'] + $activeItems + ['item_type' => 'eq.consumable'], 'count=exact'];
         }
 
         $reservationScope = $admin ? [] : ['requester_id' => 'eq.'.$userId];
+        $reservationSelect = 'id,purpose,start_at,end_at,status,facilities(id,name,code)';
 
-        $current = $this->page($token, 'reservations', [
-            'select' => 'id,purpose,start_at,end_at,status,facilities(id,name,code)',
+        // These reads are independent. Async count metadata is discarded for
+        // the three widget pages, so they do not ask PostgREST for exact counts.
+        $queries['current_reservations'] = ['reservations', [
+            'select' => $reservationSelect,
             'status' => 'eq.approved',
             'start_at' => 'lte.'.$now,
             'end_at' => 'gte.'.$now,
             'order' => 'start_at.asc',
-        ] + $reservationScope, 1, 5);
-
-        $upcoming = $this->page($token, 'reservations', [
-            'select' => 'id,purpose,start_at,end_at,status,facilities(id,name,code)',
+            'limit' => '5',
+        ] + $reservationScope, 'return=representation'];
+        $queries['upcoming_reservations'] = ['reservations', [
+            'select' => $reservationSelect,
             'status' => 'in.(pending,approved)',
             'start_at' => 'gte.'.$now,
             'order' => 'start_at.asc',
-        ] + $reservationScope, 1, 5);
-
-        $published = $this->page($token, 'announcements', [
+            'limit' => '5',
+        ] + $reservationScope, 'return=representation'];
+        $queries['announcements'] = ['announcements', [
             'select' => 'id,title,content,category,published_at,expires_at',
             'status' => 'eq.published',
             'published_at' => 'lte.'.$now,
             'or' => '(expires_at.is.null,expires_at.gt.'.$now.')',
             'order' => 'published_at.desc',
-        ], 1, 5);
+            'limit' => '5',
+        ], 'return=representation'];
+
+        $responses = Http::pool(function (Pool $pool) use ($token, $queries) {
+            $pending = [];
+            foreach ($queries as $key => [$table, $query, $prefer]) {
+                $pending[$key] = $this->poolRequest($pool, $token, $key, $table, $query, $prefer);
+            }
+            return $pending;
+        });
+
+        $metrics = [];
+        if ($canViewInventory) {
+            $metrics['inventory'] = [
+                'total' => $this->totalFromContentRange($this->parseResponse($responses['inventory_total'])['range']),
+                'equipment' => $this->totalFromContentRange($this->parseResponse($responses['inventory_equipment'])['range']),
+                'consumables' => $this->totalFromContentRange($this->parseResponse($responses['inventory_consumables'])['range']),
+            ];
+        }
 
         return [
             'role' => $admin ? 'admin' : 'staff_sa',
             'metrics' => $metrics,
-            'current_reservations' => $current['data'],
-            'upcoming_reservations' => $upcoming['data'],
-            'announcements' => $published['data'],
+            'current_reservations' => $this->parseResponse($responses['current_reservations'])['rows'],
+            'upcoming_reservations' => $this->parseResponse($responses['upcoming_reservations'])['rows'],
+            'announcements' => $this->parseResponse($responses['announcements'])['rows'],
         ];
     }
 

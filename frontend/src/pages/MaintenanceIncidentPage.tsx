@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, FileText, RefreshCw, Wrench } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { updateAsset } from "@/services/inventory";
 import {
   addMaintenanceRecord, createEvidenceUrl, createIncident, createMaintenance, getIncident,
@@ -21,7 +22,7 @@ const badge=(status:string)=>"inline-flex rounded-full px-2.5 py-1 text-xs font-
 const emptyPage:PageMeta={current_page:1,per_page:20,total:0,last_page:1};
 
 export default function MaintenanceIncidentPage(){
-  const [searchParams]=useSearchParams();
+  const [searchParams,setSearchParams]=useSearchParams();
   const {can}=useAuth();
   const maintenanceAdmin=can("maintenance.manage");
   const [tab,setTab]=useState<Tab>("maintenance");
@@ -31,6 +32,8 @@ export default function MaintenanceIncidentPage(){
   const [maintenancePage,setMaintenancePage]=useState<PageMeta>(emptyPage);
   const [incidentPage,setIncidentPage]=useState<PageMeta>(emptyPage);
   const [search,setSearch]=useState("");
+  const debouncedSearch=useDebouncedValue(search);
+  const openedDetail=useRef<string|null>(null);
   const [status,setStatus]=useState("");
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
@@ -54,15 +57,22 @@ export default function MaintenanceIncidentPage(){
   const load=useCallback(async()=>{
     setLoading(true);setError(null);
     try{
-      const [t,m,i]=await Promise.all([
-        getMaintenanceTargets(),
-        listMaintenance({page:maintenancePage.current_page,per_page:maintenancePage.per_page,search:search||undefined,status:["pending","approved","in_progress","on_hold","completed","cancelled"].includes(status)?status:undefined}),
-        listIncidents({page:incidentPage.current_page,per_page:incidentPage.per_page,search:search||undefined,status:["open","under_review","resolved","closed","dismissed"].includes(status)?status:undefined}),
-      ]);
-      setTargets(t);setMaintenance(m.requests);setMaintenancePage(m.pagination??emptyPage);setIncidents(i.incidents);setIncidentPage(i.pagination??emptyPage);
+      if(tab==="maintenance"){
+        const [t,m]=await Promise.all([
+          getMaintenanceTargets(),
+          listMaintenance({page:maintenancePage.current_page,per_page:maintenancePage.per_page,search:debouncedSearch||undefined,status:["pending","approved","in_progress","on_hold","completed","cancelled"].includes(status)?status:undefined}),
+        ]);
+        setTargets(t);setMaintenance(m.requests);setMaintenancePage(m.pagination??emptyPage);
+      }else{
+        const [t,i]=await Promise.all([
+          getMaintenanceTargets(),
+          listIncidents({page:incidentPage.current_page,per_page:incidentPage.per_page,search:debouncedSearch||undefined,status:["open","under_review","resolved","closed","dismissed"].includes(status)?status:undefined}),
+        ]);
+        setTargets(t);setIncidents(i.incidents);setIncidentPage(i.pagination??emptyPage);
+      }
     }catch(e){setError(maintenanceIncidentError(e));}
     finally{setLoading(false);}
-  },[maintenancePage.current_page,maintenancePage.per_page,incidentPage.current_page,incidentPage.per_page,search,status]);
+  },[tab,maintenancePage.current_page,maintenancePage.per_page,incidentPage.current_page,incidentPage.per_page,debouncedSearch,status]);
 
   useEffect(()=>{void load();},[load]);
 
@@ -85,22 +95,43 @@ export default function MaintenanceIncidentPage(){
     finally{setBusy(false);}
   };
 
-  const openMaintenance=async(id:string)=>{
+  const openMaintenance=useCallback(async(id:string)=>{
+    openedDetail.current=id;
     setError(null);
     try{
       const [record,evidence]=await Promise.all([getMaintenance(id),listMaintenanceEvidence(id)]);
       const related=await listMaintenance({per_page:100,asset_id:record.asset_id??undefined,facility_id:record.facility_id??undefined});
       setRelatedMaintenanceCount(related.pagination?.total??related.requests.length);
       setSelectedMaintenance(record);setSelectedIncident(null);setMaintenanceEvidence(evidence);setRecordRemarks("");setAssignedTo("");setRecordCost("0");
-    }catch(e){setError(maintenanceIncidentError(e));}
-  };
-  const openIncident=async(id:string)=>{
+    }catch(e){openedDetail.current=null;setError(maintenanceIncidentError(e));}
+  },[]);
+  const openIncident=useCallback(async(id:string)=>{
+    openedDetail.current=id;
     setError(null);
     try{const record=await getIncident(id);setSelectedIncident(record);setSelectedMaintenance(null);setResolution(record.resolution??"");}
-    catch(e){setError(maintenanceIncidentError(e));}
-  };
+    catch(e){openedDetail.current=null;setError(maintenanceIncidentError(e));}
+  },[]);
 
-  useEffect(()=>{const maintenanceId=searchParams.get("maintenanceId");const incidentId=searchParams.get("incidentId");if(maintenanceId){void Promise.all([getMaintenance(maintenanceId),listMaintenanceEvidence(maintenanceId)]).then(([record,evidence])=>{setSelectedMaintenance(record);setMaintenanceEvidence(evidence);setSelectedIncident(null);}).catch(e=>setError(maintenanceIncidentError(e)));}else if(incidentId){void getIncident(incidentId).then(record=>{setSelectedIncident(record);setSelectedMaintenance(null);setResolution(record.resolution??"");}).catch(e=>setError(maintenanceIncidentError(e)));}},[searchParams]);
+  useEffect(()=>{
+    const maintenanceId=searchParams.get("maintenanceId");
+    const incidentId=searchParams.get("incidentId");
+    const id=maintenanceId??incidentId;
+    // Row clicks open the record directly and set this ref, so the URL effect
+    // only handles genuine deep links instead of fetching the same detail twice.
+    if(!id||openedDetail.current===id)return;
+    if(maintenanceId)void openMaintenance(maintenanceId);
+    else if(incidentId)void openIncident(incidentId);
+  },[searchParams,openMaintenance,openIncident]);
+
+  const closeMaintenance=()=>{
+    setSelectedMaintenance(null);setMaintenanceEvidence([]);setRelatedMaintenanceCount(0);
+    openedDetail.current=null;
+    if(searchParams.get("maintenanceId"))setSearchParams({});
+  };
+  const closeIncident=()=>{
+    setSelectedIncident(null);openedDetail.current=null;
+    if(searchParams.get("incidentId"))setSearchParams({});
+  };
 
   const saveMaintenanceStatus=async(next:string)=>{
     if(!selectedMaintenance)return;setBusy(true);setError(null);
@@ -182,7 +213,7 @@ export default function MaintenanceIncidentPage(){
       </div>
 
       {selectedMaintenance&&<section className="mt-6 rounded-2xl border bg-card p-5">
-        <div className="flex flex-wrap justify-between gap-3"><div><h2 className="text-lg font-semibold">Maintenance details</h2><p className="mt-1 text-xs text-muted-foreground">{selectedMaintenance.id} · {dateText(selectedMaintenance.created_at)}</p></div><button onClick={()=>setSelectedMaintenance(null)} className="text-sm text-muted-foreground">Close</button></div>
+        <div className="flex flex-wrap justify-between gap-3"><div><h2 className="text-lg font-semibold">Maintenance details</h2><p className="mt-1 text-xs text-muted-foreground">{selectedMaintenance.id} · {dateText(selectedMaintenance.created_at)}</p></div><button onClick={closeMaintenance} className="text-sm text-muted-foreground">Close</button></div>
         <p className="mt-3 text-sm text-muted-foreground">{selectedMaintenance.description}</p><p className="mt-2 text-xs text-muted-foreground">Target: {selectedMaintenance.facilities?.name??selectedMaintenance.equipment_assets?.asset_tag??"—"} · Status: {selectedMaintenance.status} · Related maintenance requests: {relatedMaintenanceCount}{relatedMaintenanceCount>1?" (recurring issue)":" "}</p>
         {maintenanceAdmin&&<div className="mt-4 flex flex-wrap gap-2">{(selectedMaintenance.status==="pending"?["approved","cancelled"]:selectedMaintenance.status==="approved"?["in_progress","on_hold","cancelled"]:selectedMaintenance.status==="in_progress"?["on_hold","completed"]:selectedMaintenance.status==="on_hold"?["in_progress","completed","cancelled"]:[]).map(s=><button key={s} disabled={busy} onClick={()=>void saveMaintenanceStatus(s)} className="rounded-lg border px-3 py-2 text-sm font-semibold">{s.replaceAll("_"," ")}</button>)}</div>}
         <div className="mt-5 border-t pt-4"><h3 className="font-semibold">Maintenance activity history</h3>{selectedMaintenance.maintenance_records?.map(r=><div key={r.id} className="mt-2 rounded-lg bg-muted/40 p-3 text-sm"><p className="font-medium">{r.profiles?.full_name??r.assigned_to??"Unassigned"} · {dateText(r.started_at)} – {dateText(r.completed_at)}</p><p className="mt-1 text-muted-foreground">{r.remarks||"No remarks"} · Cost: {r.cost}</p></div>)}{!selectedMaintenance.maintenance_records?.length&&<p className="mt-2 text-sm text-muted-foreground">No maintenance activity recorded yet.</p>}</div>
@@ -191,7 +222,7 @@ export default function MaintenanceIncidentPage(){
       </section>}
 
       {selectedIncident&&<section className="mt-6 rounded-2xl border bg-card p-5">
-        <div className="flex flex-wrap justify-between gap-3"><div><h2 className="text-lg font-semibold">Incident investigation</h2><p className="mt-1 text-xs text-muted-foreground">{selectedIncident.id} · Reported {dateText(selectedIncident.created_at)}</p></div><button onClick={()=>setSelectedIncident(null)} className="text-sm text-muted-foreground">Close</button></div>
+        <div className="flex flex-wrap justify-between gap-3"><div><h2 className="text-lg font-semibold">Incident investigation</h2><p className="mt-1 text-xs text-muted-foreground">{selectedIncident.id} · Reported {dateText(selectedIncident.created_at)}</p></div><button onClick={closeIncident} className="text-sm text-muted-foreground">Close</button></div>
         <p className="mt-3 text-sm text-muted-foreground">{selectedIncident.description}</p><p className="mt-2 text-xs text-muted-foreground">Category: {selectedIncident.incident_type} · Target: {selectedIncident.facilities?.name??selectedIncident.equipment_assets?.asset_tag??"—"} · Status: {selectedIncident.status}</p>
         {selectedIncident.asset_id&&<p className="mt-2 text-xs text-muted-foreground">Related reports for this equipment in current list: {incidents.filter(x=>x.asset_id===selectedIncident.asset_id).length}</p>}
         <div className="mt-4"><h3 className="font-semibold">Evidence</h3>{selectedIncident.incident_attachments?.map(x=><button key={x.id} onClick={()=>void openEvidence(x.file_path)} className="mt-2 mr-2 inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"><FileText size={15}/>{x.file_name}</button>)}{!selectedIncident.incident_attachments?.length&&<p className="mt-2 text-sm text-muted-foreground">No evidence uploaded.</p>}</div>

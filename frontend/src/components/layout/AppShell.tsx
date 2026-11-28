@@ -4,6 +4,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import NotificationBell from "@/components/NotificationBell";
 import ThemeToggle from "@/components/layout/ThemeToggle";
+import { WorkspaceAccessStatus } from "@/routes/AuthStatusScreen";
 
 const items = [
   { label: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
@@ -42,12 +43,13 @@ function Sidebar({ close }: { close?: () => void }) {
 }
 
 export default function AppShell() {
-  const { identity, profile, roles, signOut } = useAuth();
+  const { identity, profile, roles, signOut, accessStatus, identityError, refreshIdentity } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen,setMobileOpen] = useState(false);
   const [profileOpen,setProfileOpen] = useState(false);
   const [signingOut,setSigningOut] = useState(false);
+  const [retrying,setRetrying] = useState(false);
   const [logoutError,setLogoutError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -67,6 +69,7 @@ export default function AppShell() {
   const initials = name.split(/\s+/).filter(Boolean).slice(0,2).map(part=>part[0]?.toUpperCase()).join("") || "U";
   const title = titles[location.pathname] || "LFMS Workspace";
   const logout = async () => { setSigningOut(true); setLogoutError(null); try { await signOut(); navigate("/login",{replace:true}); } catch { setLogoutError("We couldn’t sign you out. Check your connection and try again."); } finally { setSigningOut(false); } };
+  const retryAccess = async () => { setRetrying(true); try { await refreshIdentity(); } catch { /* The inline status keeps the error visible for another retry. */ } finally { setRetrying(false); } };
 
   return <div className="min-h-screen bg-background text-foreground">
     <aside className="fixed inset-y-0 left-0 z-30 hidden w-[264px] flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex"><Sidebar/></aside>
@@ -79,7 +82,9 @@ export default function AppShell() {
           {profileOpen && <><button aria-label="Close account menu" className="fixed inset-0 z-10 cursor-default" onClick={()=>setProfileOpen(false)}/><div role="menu" className="absolute right-0 z-20 mt-2 w-56 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"><div className="border-b border-border px-3 py-2.5"><p className="truncate text-sm font-medium">{name}</p><p className="truncate text-xs text-muted-foreground">{identity?.email ?? ""}</p></div><NavLink role="menuitem" to="/profile" onClick={()=>setProfileOpen(false)} className="block rounded-lg px-3 py-2.5 text-sm hover:bg-muted">My profile</NavLink>{logoutError && <p role="alert" className="px-3 py-2 text-xs text-destructive">{logoutError}</p>}<button role="menuitem" type="button" disabled={signingOut} onClick={()=>void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-destructive hover:bg-muted disabled:opacity-60"><LogOut className="h-4 w-4"/>{signingOut?"Signing out…":"Sign out"}</button></div></>}
         </div></div>
       </header>
-      <main className="mx-auto w-full max-w-[90rem] px-4 py-6 sm:px-6 sm:py-8 lg:px-8"><Outlet/></main>
+      <main className="mx-auto w-full max-w-[90rem] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {accessStatus === "ready" ? <Outlet/> : <WorkspaceAccessStatus status={accessStatus} error={identityError} onRetry={() => void retryAccess()} onSignOut={() => void logout()} retrying={retrying}/>}
+      </main>
     </div>
   </div>;
 }

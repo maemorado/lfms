@@ -18,7 +18,8 @@ class SupabaseNotificationAnnouncementService
 
         return Http::acceptJson()
             ->withHeaders(['apikey' => $key, 'Authorization' => 'Bearer '.$token])
-            ->timeout((int) config('supabase.auth_user_timeout', 10));
+            ->timeout((int) config('supabase.auth_user_timeout', 10))
+            ->connectTimeout((int) config('supabase.connect_timeout', 3));
     }
 
     private function request(string $token, string $method, string $path, array $query = [], ?array $body = null, string $prefer = 'return=representation'): array
@@ -142,25 +143,28 @@ class SupabaseNotificationAnnouncementService
             'limit'=>'500',
         ])['data'];
 
-        $created=0;
+        $rows=[];
         foreach ($requests as $request) {
             if (!is_string($request['id']??null) || !is_string($request['borrower_id']??null) || !is_string($request['expected_return_at']??null)) continue;
-            $key='borrowing:overdue:'.$request['id'].':'.$request['expected_return_at'];
-            $result=$this->request($token,'POST','notifications',[
-                'on_conflict'=>'user_id,event_key',
-            ],[
+            $rows[]=[
                 'user_id'=>$request['borrower_id'],
                 'title'=>'Borrowing overdue',
                 'message'=>'A borrowed item is past its expected return date.',
                 'type'=>'borrowing',
-                'event_key'=>$key,
+                'event_key'=>'borrowing:overdue:'.$request['id'].':'.$request['expected_return_at'],
                 'related_record_type'=>'borrowing',
                 'related_record_id'=>$request['id'],
                 'metadata'=>['event'=>'overdue','expected_return_at'=>$request['expected_return_at']],
-            ],'resolution=ignore-duplicates,return=representation');
-            if (is_array($result['data']) && $result['data'] !== []) $created++;
+            ];
         }
-        return $created;
+        if ($rows===[]) return 0;
+
+        // One bulk insert replaces the previous N sequential POSTs. Conflicts are
+        // still resolved by PostgREST under the caller's JWT and existing RLS.
+        $result=$this->request($token,'POST','notifications',[
+            'on_conflict'=>'user_id,event_key',
+        ],$rows,'resolution=ignore-duplicates,return=representation');
+        return is_array($result['data'])?count($result['data']):0;
     }
 
     public function announcements(string $token, array $options, bool $admin): array

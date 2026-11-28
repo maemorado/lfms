@@ -28,12 +28,19 @@ class SupabaseAuthorizationService
             throw new \RuntimeException('Supabase authorization is not configured.');
         }
 
+        // These bounds apply only to the login verification chain. Keeping the
+        // three sequential upstream reads under PHP's request limit lets a
+        // stalled Supabase connection fail closed with a JSON 503 response.
+        $timeout = (int) config('supabase.verification_timeout', 8);
+        $connectTimeout = (int) config('supabase.connect_timeout', 3);
+
         $client = Http::acceptJson()
             ->withHeaders([
                 'apikey' => $publishableKey,
                 'Authorization' => 'Bearer '.$accessToken,
             ])
-            ->timeout((int) config('supabase.auth_user_timeout', 10));
+            ->timeout($timeout)
+            ->connectTimeout($connectTimeout);
 
         try {
             // Profile and role assignments are independent reads. Fetch them
@@ -43,7 +50,7 @@ class SupabaseAuthorizationService
                 'profile' => $pool->as('profile')->acceptJson()->withHeaders([
                     'apikey' => $publishableKey,
                     'Authorization' => 'Bearer '.$accessToken,
-                ])->timeout((int) config('supabase.auth_user_timeout', 10))
+                ])->timeout($timeout)->connectTimeout($connectTimeout)
                     ->get($baseUrl.'/rest/v1/profiles', [
                         'select' => 'id,full_name,email,employee_id,status',
                         'id' => 'eq.'.$userId,
@@ -52,7 +59,7 @@ class SupabaseAuthorizationService
                 'roles' => $pool->as('roles')->acceptJson()->withHeaders([
                     'apikey' => $publishableKey,
                     'Authorization' => 'Bearer '.$accessToken,
-                ])->timeout((int) config('supabase.auth_user_timeout', 10))
+                ])->timeout($timeout)->connectTimeout($connectTimeout)
                     ->get($baseUrl.'/rest/v1/user_roles', [
                         'select' => 'role_id,roles!inner(name)',
                         'user_id' => 'eq.'.$userId,
@@ -61,6 +68,16 @@ class SupabaseAuthorizationService
 
             $profileResponse = $responses['profile'];
             $roleResponse = $responses['roles'];
+
+            // Http::pool() returns rejected requests as throwables instead of
+            // throwing. Convert them to the same fail-closed 503 path so a
+            // connection failure never becomes an undefined-method error.
+            if ($profileResponse instanceof \Throwable || $roleResponse instanceof \Throwable) {
+                throw new \RuntimeException(
+                    'Supabase authorization service is unavailable.',
+                    previous: $profileResponse instanceof \Throwable ? $profileResponse : $roleResponse,
+                );
+            }
 
             if (!$profileResponse->successful()) {
                 throw new \RuntimeException('Unable to verify the LFMS profile through Supabase.');

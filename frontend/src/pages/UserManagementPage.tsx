@@ -26,6 +26,7 @@ export default function UserManagementPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const canManage = can("accounts.manage");
+  const hasAccess = can("accounts.view");
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -38,7 +39,7 @@ export default function UserManagementPage() {
     } catch (cause) { setError(getApiError(cause)); }
     finally { setLoading(false); }
   }, [page, search, roleFilter, statusFilter]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (hasAccess) void load(); }, [hasAccess, load]);
 
   const submitSearch = (event: FormEvent) => { event.preventDefault(); setPage(1); setSearch(searchInput.trim()); };
   const startEdit = (user: LfmsUser) => {
@@ -77,7 +78,7 @@ export default function UserManagementPage() {
     finally { setBusyId(null); }
   };
 
-  if (!can("accounts.view")) return <main className="min-h-full bg-transparent p-8"><p className="text-sm text-red-700">You do not have permission to view user accounts.</p><Link to="/dashboard" className="mt-3 inline-block text-sm underline">Back to dashboard</Link></main>;
+  if (!hasAccess) return <main className="min-h-full bg-transparent p-8"><p className="text-sm text-red-700">You do not have permission to view user accounts.</p><Link to="/dashboard" className="mt-3 inline-block text-sm underline">Back to dashboard</Link></main>;
   return <main className="min-h-full bg-transparent">
     <section className="mx-auto w-full max-w-none px-0 py-0">
       <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold text-primary">Administration</p><h1 className="mt-1 text-3xl font-semibold text-foreground">User accounts</h1><p className="mt-2 text-sm text-muted-foreground">Create accounts, manage role assignments, and control access.</p></div>
